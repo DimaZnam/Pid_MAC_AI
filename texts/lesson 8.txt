@@ -1,0 +1,326 @@
+
+import sys  # sys нужен для QApplication и sys.exit()
+
+from dataclasses import dataclass  # dataclass для моделей данных
+from encodings.punycode import selective_find
+
+from PySide6.QtWidgets import (
+    QApplication,
+    QMainWindow,
+    QWidget,
+    QLabel,
+    QPushButton,
+    QLineEdit,
+    QDoubleSpinBox,
+    QVBoxLayout,
+    QHBoxLayout,
+    QFormLayout,
+)
+
+# -------------------------
+# МОДЕЛЬ НАСТРОЕК ПИД
+# -------------------------
+@dataclass
+class PIDSettings:
+    kp: float        # коэффициент пропорциональной части
+    ki: float        # коэффициент интегральной части
+    kd: float        # коэффициент дифференциальной части
+    setpoint: float  # уставка
+    profile_name: str  # имя профиля настроек
+
+@dataclass
+class SimulationState:
+    "Теущее состояние процесса/симуляции"
+    time: float      # текущее время
+    pv: float        # текущее значение процесса (process value)
+    error: float     # текущая ошибка (setpoint - pv)
+    control: float   # текущее управляющее воздействие
+    is_running: bool # флаг: идёт ли симуляция
+
+# -------------------------
+# КЛАСС ПИД-КОНТРОЛЛЕРА
+# -------------------------
+
+class PIDController:
+    #Простой ПИД решулятор
+    def __init__(self, kp: float, ki: float, kd: float):
+        self.kp = kp
+        self.ki = ki
+        self.kd = kd
+        self.integral = 0
+        self.prev_error = 0
+        self.first_run = True
+    def reset(self):
+        self.integral = 0
+        self.prev_error = 0
+        self.first_run = True
+
+    def computer_control(self, error: float, dt: float) -> float:
+        """
+        Рассчитать управляющее воздействие по текущей ошибке.
+        error - текущая ошибка (setpoint - pv)
+        dt - шаг по времени (разница между текущим и прошлым моментом)
+        """
+    # Пропорциональная часть: прямо пропорциональна текущей ошибке.
+        p = self.kp * error
+        #интегральная часть: накапливает ошибку во времени
+        # integral = integral + error * dt
+        self.integral += error * dt
+        i = self.ki * self.integral
+
+        # Дифференциальная часть: зависит от изменения ошибки
+        #derivation = (error - prev_error)/dt
+        if self.first_run:
+            # На самом первом шаге не знаем предыдущую ошибку,
+            # поэтому считаем производную нулевой.
+            d = 0.0
+            self.first_run = False
+        else:
+            derivative = (error - self.prev_error) / dt
+            d = self.kd * derivative
+
+        self.prev_error = error
+
+        control = p + i + d
+        return control
+
+# -------------------------
+# ГЛАВНОЕ ОКНО ПРИЛОЖЕНИЯ
+# -------------------------
+
+class MainWindow(QMainWindow):
+    """Главное окно приложения."""
+
+    def __init__(self):
+        super().__init__()
+
+        # Текущие настройки (PIDSettings) и состояние (SimulationState).
+        self.current_settings: PIDSettings | None = None
+        self.current_state: SimulationState | None = None
+
+        # Текущий ПИД-контроллер.
+        self.pid_controller: PIDController | None = None
+
+        self._setup_window()
+        self._create_widgets()
+        self._create_layouts()
+        self._connect_signals()
+
+    def _setup_window(self):
+        self.setWindowTitle("PID Simulator - Урок 8")
+        self.resize(800, 500)
+
+    def _create_widgets(self):
+        self.central_widget = QWidget()
+        self.setCentralWidget(self.central_widget)
+
+        # Поля ввода
+        self.kp_input = QDoubleSpinBox()
+        self.kp_input.setMinimum(-1000.0)
+        self.kp_input.setMaximum(1000.0)
+        self.kp_input.setDecimals(3)
+        self.kp_input.setSingleStep(0.1)
+        self.kp_input.setValue(1.0)
+
+        self.ki_input = QDoubleSpinBox()
+        self.ki_input.setMinimum(-1000.0)
+        self.ki_input.setMaximum(1000.0)
+        self.ki_input.setDecimals(3)
+        self.ki_input.setSingleStep(0.1)
+        self.ki_input.setValue(0.0)
+
+        self.kd_input = QDoubleSpinBox()
+        self.kd_input.setMinimum(-1000.0)
+        self.kd_input.setMaximum(1000.0)
+        self.kd_input.setDecimals(3)
+        self.kd_input.setSingleStep(0.1)
+        self.kd_input.setValue(0.0)
+
+        self.setpoint_input = QDoubleSpinBox()
+        self.setpoint_input.setMinimum(-10000.0)
+        self.setpoint_input.setMaximum(10000.0)
+        self.setpoint_input.setDecimals(3)
+        self.setpoint_input.setSingleStep(1.0)
+        self.setpoint_input.setValue(100.0)
+
+        self.profile_name_input = QLineEdit()
+        self.profile_name_input.setPlaceholderText("Введите имя профиля")
+        self.profile_name_input.setClearButtonEnabled(True)
+
+        # Кнопки
+        self.start_button = QPushButton("Один шаг ПИД")
+        self.reset_button = QPushButton("Сброс")
+
+        # Подписи
+        self.title_label = QLabel("Параметры ПИД-регулятора")
+        self.result_label = QLabel("Введите параметры и нажмите 'Один шаг ПИД'.")
+        self.state_label = QLabel("Состояние симуляции: не запущена.")
+        self.controller_label = QLabel("ПИД-составляющие: ещё не считали.")
+
+    def _create_layouts(self):
+        main_layout = QVBoxLayout()
+
+        form_layout = QFormLayout()
+        form_layout.addRow("Kp:", self.kp_input)
+        form_layout.addRow("Ki:", self.ki_input)
+        form_layout.addRow("Kd:", self.kd_input)
+        form_layout.addRow("Setpoint:", self.setpoint_input)
+        form_layout.addRow("Profile name:", self.profile_name_input)
+
+        button_layout = QHBoxLayout()
+        button_layout.addWidget(self.start_button)
+        button_layout.addWidget(self.reset_button)
+
+        main_layout.addWidget(self.title_label)
+        main_layout.addLayout(form_layout)
+        main_layout.addLayout(button_layout)
+        main_layout.addWidget(self.result_label)
+        main_layout.addWidget(self.state_label)
+        main_layout.addWidget(self.controller_label)
+
+        self.central_widget.setLayout(main_layout)
+
+    def _connect_signals(self):
+        self.start_button.clicked.connect(self.on_start_button_clicked)
+        self.reset_button.clicked.connect(self.on_reset_button_clicked)
+
+    # --- Работа с данными формы ---
+
+    def _collect_settings(self) -> PIDSettings:
+        kp = self.kp_input.value()
+        ki = self.ki_input.value()
+        kd = self.kd_input.value()
+        setpoint = self.setpoint_input.value()
+        profile_name = self.profile_name_input.text()
+
+        if not profile_name:
+            profile_name = "Без имени"
+
+        return PIDSettings(
+            kp=kp,
+            ki=ki,
+            kd=kd,
+            setpoint=setpoint,
+            profile_name=profile_name,
+        )
+
+    def _create_initial_state(self, settings: PIDSettings) -> SimulationState:
+        time = 0.0
+        pv = 0.0
+        error = settings.setpoint - pv
+        control = 0.0
+        is_running = True
+
+        return SimulationState(
+            time=time,
+            pv=pv,
+            error=error,
+            control=control,
+            is_running=is_running,
+        )
+    # Обновление подписей
+
+    def _update_settings_label (self, settings: PIDSettings):
+        text = (
+            f"Профиль: {settings.profile_name} | "
+            f"Kp = {settings.kp:.3f}, "
+            f"Ki = {settings.ki:.3f}, "
+            f"Kd = {settings.kd:.3f}, "
+            f"Setpoint = {settings.setpoint:.3f}"
+        )
+        self.result_label.setText(text)
+
+    def _update_state_label(self, state: SimulationState):
+        text = (
+            f"Состояние симуляции: "
+            f"time = {state.time:.3f}, "
+            f"pv = {state.pv:.3f}, "
+            f"error = {state.error:.3f}, "
+            f"control = {state.control:.3f}, "
+            f"is_running = {state.is_running}"
+        )
+        self.state_label.setText(text)
+
+    def _update_controller_label(self, controller: PIDController):
+        text = (
+            f"Внутреннее состояние ПИД: "
+            f"integral = {controller.integral:.3f}, "
+            f"prev_error = {controller.prev_error:.3f}"
+        )
+        self.controller_label.setText(text)
+
+    # --- Обработчики кнопок ---
+    def on_start_button_clicked(self):
+        # 1. Собираем настройки из формы.
+        settings = self._collect_settings()
+        self.current_settings = settings
+        #2 Создаем начальное значение
+        state = self._create_initial_state(settings)
+        self.current_state = state
+        #3 создаем или переиспользуем ПИД контроллер
+        #Если контроллер еще не создае, то создаем новый
+        #Если уже создан, то обновляем коефициенты и сбрасываем состояние
+        if self.pid_controller is None:
+            self.pid_controller = PIDController(
+                kp = settings.kp,
+                ki = settings.ki,
+                kd = settings.kd,
+            )
+        else:
+            # Обновляем коэффициенты на новые.
+            self.pid_controller.kp = settings.kp
+            self.pid_controller.ki = settings.ki
+            self.pid_controller.kd = settings.kd
+            # И сбрасываем внутреннее состояние.
+            self.pid_controller.reset()
+        # 4. Выполняем один шаг ПИД.
+        dt = 0.1 # условный шан по времени 0.1 секунды
+        control = self.pid_controller.computer_control(state.error, dt)
+        # 5 обновляем состояние с новым управляющим воздействием.
+        state.control = control
+        # 6. Обновляем подписи.
+        self._update_settings_label(settings)
+        self._update_state_label(state)
+        self._update_controller_label(self.pid_controller)
+
+    def on_reset_button_clicked(self):
+            # Сброс формы.
+            self.kp_input.setValue(1.0)
+            self.ki_input.setValue(0.0)
+            self.kd_input.setValue(0.0)
+            self.setpoint_input.setValue(100.0)
+            self.profile_name_input.clear()
+
+            # Сброс моделей и контроллера.
+            self.current_settings = None
+            self.current_state = None
+
+            if self.pid_controller is not None:
+                self.pid_controller.reset()
+
+            # Сброс подписей.
+            self.result_label.setText("Введите параметры и нажмите 'Один шаг ПИД'.")
+            self.state_label.setText("Состояние симуляции: не запущена.")
+            self.controller_label.setText("ПИД-составляющие: ещё не считали.")
+
+if __name__ == "__main__":
+        app = QApplication(sys.argv)
+        window = MainWindow()
+        window.show()
+        sys.exit(app.exec())
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

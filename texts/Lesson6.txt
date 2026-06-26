@@ -1,0 +1,268 @@
+# Импортируем модуль sys.
+# Он нужен для работы QApplication и корректного завершения программы.
+import sys
+
+# Импортируем декоратор dataclass из стандартной библиотеки Python.
+# Он нужен для создания удобного класса-модели данных.
+from dataclasses import dataclass
+
+# Импортируем виджеты и layout-классы из PySide6.
+from PySide6.QtWidgets import (
+    QApplication,
+    QMainWindow,
+    QWidget,
+    QLabel,
+    QPushButton,
+    QLineEdit,
+    QDoubleSpinBox,
+    QVBoxLayout,
+    QHBoxLayout,
+    QFormLayout,
+)
+
+
+# Создаём dataclass для хранения настроек ПИД.
+# Этот класс нужен, чтобы собирать параметры формы
+# в один аккуратный объект, а не таскать их как набор отдельных переменных.
+@dataclass
+class PIDSettings:
+    # Коэффициент пропорциональной части.
+    kp: float
+
+    # Коэффициент интегральной части.
+    ki: float
+
+    # Коэффициент дифференциальной части.
+    kd: float
+
+    # Уставка регулятора.
+    setpoint: float
+
+    # Имя профиля настроек.
+    profile_name: str
+
+
+# Создаём главное окно приложения.
+class MainWindow(QMainWindow):
+
+    # Конструктор главного окна.
+    def __init__(self):
+        # Вызываем конструктор родительского класса.
+        super().__init__()
+
+        # Настраиваем свойства окна.
+        self._setup_window()
+
+        # Создаём все виджеты.
+        self._create_widgets()
+
+        # Создаём layout-ы и собираем интерфейс.
+        self._create_layouts()
+
+        # Подключаем сигналы к обработчикам.
+        self._connect_signals()
+
+    # Метод настройки окна.
+    def _setup_window(self):
+        # Устанавливаем заголовок окна.
+        self.setWindowTitle("PID Simulator - Урок 6")
+
+        # Устанавливаем размер окна.
+        self.resize(750, 420)
+
+    # Метод создания виджетов.
+    def _create_widgets(self):
+        # Создаём центральный контейнер окна.
+        self.central_widget = QWidget()
+
+        # Назначаем его центральным виджетом главного окна.
+        self.setCentralWidget(self.central_widget)
+
+        # Создаём поле Kp.
+        self.kp_input = QDoubleSpinBox()
+
+        # Настраиваем диапазон Kp.
+        self.kp_input.setMinimum(-1000.0)
+        self.kp_input.setMaximum(1000.0)
+
+        # Настраиваем точность отображения.
+        self.kp_input.setDecimals(3)
+
+        # Настраиваем шаг изменения значения.
+        self.kp_input.setSingleStep(0.1)
+
+        # Устанавливаем значение по умолчанию.
+        self.kp_input.setValue(1.0)
+
+        # Создаём поле Ki.
+        self.ki_input = QDoubleSpinBox()
+        self.ki_input.setMinimum(-1000.0)
+        self.ki_input.setMaximum(1000.0)
+        self.ki_input.setDecimals(3)
+        self.ki_input.setSingleStep(0.1)
+        self.ki_input.setValue(0.0)
+
+        # Создаём поле Kd.
+        self.kd_input = QDoubleSpinBox()
+        self.kd_input.setMinimum(-1000.0)
+        self.kd_input.setMaximum(1000.0)
+        self.kd_input.setDecimals(3)
+        self.kd_input.setSingleStep(0.1)
+        self.kd_input.setValue(0.0)
+
+        # Создаём поле уставки.
+        self.setpoint_input = QDoubleSpinBox()
+        self.setpoint_input.setMinimum(-10000.0)
+        self.setpoint_input.setMaximum(10000.0)
+        self.setpoint_input.setDecimals(3)
+        self.setpoint_input.setSingleStep(1.0)
+        self.setpoint_input.setValue(100.0)
+
+        # Создаём поле имени профиля.
+        self.profile_name_input = QLineEdit()
+
+        # Добавляем подсказку.
+        self.profile_name_input.setPlaceholderText("Введите имя профиля")
+
+        # Включаем кнопку очистки текста внутри поля.
+        self.profile_name_input.setClearButtonEnabled(True)
+
+        # Создаём кнопку запуска.
+        self.start_button = QPushButton("Запустить")
+
+        # Создаём кнопку сброса.
+        self.reset_button = QPushButton("Сброс")
+
+        # Создаём заголовок формы.
+        self.title_label = QLabel("Параметры ПИД-регулятора")
+
+        # Создаём подпись для результата.
+        self.result_label = QLabel("Введите параметры и нажмите 'Запустить'.")
+
+    # Метод создания layout-ов.
+    def _create_layouts(self):
+        # Создаём главный вертикальный layout.
+        main_layout = QVBoxLayout()
+
+        # Создаём layout формы.
+        form_layout = QFormLayout()
+
+        # Добавляем поля в форму.
+        form_layout.addRow("Kp:", self.kp_input)
+        form_layout.addRow("Ki:", self.ki_input)
+        form_layout.addRow("Kd:", self.kd_input)
+        form_layout.addRow("Setpoint:", self.setpoint_input)
+        form_layout.addRow("Profile name:", self.profile_name_input)
+
+        # Создаём горизонтальный layout для кнопок.
+        button_layout = QHBoxLayout()
+
+        # Добавляем кнопки в горизонтальный layout.
+        button_layout.addWidget(self.start_button)
+        button_layout.addWidget(self.reset_button)
+
+        # Добавляем элементы в главный layout.
+        main_layout.addWidget(self.title_label)
+        main_layout.addLayout(form_layout)
+        main_layout.addLayout(button_layout)
+        main_layout.addWidget(self.result_label)
+
+        # Назначаем layout центральному виджету.
+        self.central_widget.setLayout(main_layout)
+
+    # Метод подключения сигналов.
+    def _connect_signals(self):
+        # Подключаем кнопку запуска к обработчику запуска.
+        self.start_button.clicked.connect(self.on_start_button_clicked)
+
+        # Подключаем кнопку сброса к обработчику сброса.
+        self.reset_button.clicked.connect(self.on_reset_button_clicked)
+
+    # Метод, который собирает данные из формы в объект PIDSettings.
+    def _collect_settings(self):
+        # Читаем значение Kp из поля QDoubleSpinBox через value().
+        # Для QDoubleSpinBox именно value() возвращает текущее число.[web:108]
+        kp = self.kp_input.value()
+
+        # Читаем значение Ki.
+        ki = self.ki_input.value()
+
+        # Читаем значение Kd.
+        kd = self.kd_input.value()
+
+        # Читаем значение уставки.
+        setpoint = self.setpoint_input.value()
+
+        # Читаем текст из QLineEdit через text().
+        # Метод text() возвращает строку, введённую пользователем.[web:113]
+        profile_name = self.profile_name_input.text()
+
+        # Если имя профиля пустое, подставляем значение по умолчанию.
+        if not profile_name:
+            profile_name = "Без имени"
+
+        # Создаём объект PIDSettings и передаём в него все поля.
+        settings = PIDSettings(
+            kp=kp,
+            ki=ki,
+            kd=kd,
+            setpoint=setpoint,
+            profile_name=profile_name,
+        )
+
+        # Возвращаем готовый объект настроек.
+        return settings
+
+    # Обработчик кнопки "Запустить".
+    def on_start_button_clicked(self):
+        # Получаем объект настроек из формы.
+        settings = self._collect_settings()
+
+        # Формируем строку результата уже не из отдельных переменных,
+        # а через объект settings.
+        result_text = (
+            f"Профиль: {settings.profile_name} | "
+            f"Kp = {settings.kp:.3f}, "
+            f"Ki = {settings.ki:.3f}, "
+            f"Kd = {settings.kd:.3f}, "
+            f"Setpoint = {settings.setpoint:.3f}"
+        )
+
+        # Показываем строку результата в QLabel.
+        self.result_label.setText(result_text)
+
+    # Обработчик кнопки "Сброс".
+    def on_reset_button_clicked(self):
+        # Возвращаем полю Kp исходное значение.
+        self.kp_input.setValue(1.0)
+
+        # Возвращаем полю Ki исходное значение.
+        self.ki_input.setValue(0.0)
+
+        # Возвращаем полю Kd исходное значение.
+        self.kd_input.setValue(0.0)
+
+        # Возвращаем уставке исходное значение.
+        self.setpoint_input.setValue(100.0)
+
+        # Очищаем текстовое поле.
+        # У QLineEdit для этого есть метод clear().[web:113]
+        self.profile_name_input.clear()
+
+        # Возвращаем исходный текст в QLabel.
+        self.result_label.setText("Введите параметры и нажмите 'Запустить'.")
+
+
+# Блок прямого запуска файла.
+if __name__ == "__main__":
+    # Создаём приложение Qt.
+    app = QApplication(sys.argv)
+
+    # Создаём главное окно.
+    window = MainWindow()
+
+    # Показываем окно.
+    window.show()
+
+    # Запускаем цикл обработки событий.
+    sys.exit(app.exec())

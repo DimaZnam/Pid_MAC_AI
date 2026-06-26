@@ -1,0 +1,244 @@
+import sys
+from dataclasses import dataclass
+from symtable import Class
+from turtledemo.clock import dtfont
+
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import (
+    QApplication,
+    QMainWindow,
+    QWidget,
+    QLabel,
+    QPushButton,
+    QLineEdit,
+    QDoubleSpinBox,
+    QVBoxLayout,
+    QHBoxLayout,
+    QFormLayout,
+)
+@dataclass
+class PIDSettings:
+    kp: float        # коэффициент пропорциональной части
+    ki: float        # коэффициент интегральной части
+    kd: float        # коэффициент дифференциальной части
+    setpoint: float  # уставка
+    profile_name: str  # имя профиля настроек
+
+
+@dataclass
+class SimulationState:
+    time: float      # текущее время
+    pv: float        # текущее значение процесса (process value)
+    error: float     # текущая ошибка (setpoint - pv)
+    control: float   # текущее управляющее воздействие
+    is_running: bool # флаг: идёт ли симуляция
+
+class PIDController:
+    def __init__(self, kp: float, ki: float, kd: float ):
+        self.kp = kp
+        self.ki = ki
+        self.kd = kd
+        self.integral = 0.0
+        self.prev_error = 0.0
+        self.first_run = True
+
+    def reset (self):
+        print ("[PIDController] reset() called")  # лог в консоль
+        self.integral = 0.0
+        self.prev_error = 0.0
+        self.first_run = True
+    def computer_control(self, error :float, dt: float) -> float:
+        p = self.kp * error
+        self.integral += error * dt
+        i = self.ki * self.integral
+
+        if self.first_run:
+            d = 0.0
+            self.first_run = False
+        else:
+            derivate = (error - self.prev_error) / dt
+            d = self.kd * derivate
+
+        self.prev_error = error
+        control = p + i + d
+
+        # Логируем расчёт ПИД.
+        print(
+            f"[PIDController] error={error:.3f}, dt={dt:.3f}, "
+            f"P={p:.3f}, I={i:.3f}, D={d:.3f}, control={control:.3f}"
+                )
+
+        return control
+
+class MainWindow(QMainWindow):
+    """Главное окно приложения с живой симуляцией и логом в консоль."""
+
+    def __init__(self):
+        super().__init__()
+
+        self.current_settings: PIDSettings | None = None
+        self.current_state: SimulationState | None = None
+        self.pid_controller: PIDController | None = None
+
+        self.timer = QTimer()
+        self.is_simulation_running = False
+        self.dt = 0.1  # шаг по времени
+
+        self._setup_window()
+        self._create_widgets()
+        self._create_layouts()
+        self._connect_signals()
+
+        # QTimer будет вызывать on_timer_step() каждые N мс
+        self.timer.timeout.connect(self.on_timer_step)
+        print("[MainWindow] Инициализация завершена")
+
+    def _setup_window(self):
+        self.setWindowTitle("PID Simulator - Урок 9 (живая симуляция, лог в консоль)")
+        self.resize(820, 520)
+
+    def _create_widgets(self):
+        self.central_widget = QWidget()
+        self.setCentralWidget(self.central_widget)
+
+        self.kp_input = QDoubleSpinBox()
+        self.kp_input.setRange(-1000.0, 1000.0)
+        self.kp_input.setDecimals(3)
+        self.kp_input.setSingleStep(0.1)
+        self.kp_input.setValue(1.0)
+
+        self.ki_input = QDoubleSpinBox()
+        self.ki_input.setRange(-1000.0, 1000.0)
+        self.ki_input.setDecimals(3)
+        self.ki_input.setSingleStep(0.1)
+        self.ki_input.setValue(0.0)
+
+        self.kd_input = QDoubleSpinBox()
+        self.kd_input.setRange(-1000.0, 1000.0)
+        self.kd_input.setDecimals(3)
+        self.kd_input.setSingleStep(0.1)
+        self.kd_input.setValue(0.0)
+
+        self.setpoint_input = QDoubleSpinBox()
+        self.setpoint_input.setRange(-10000.0, 10000.0)
+        self.setpoint_input.setDecimals(3)
+        self.setpoint_input.setSingleStep(1.0)
+        self.setpoint_input.setValue(100.0)
+
+        self.profile_name_input = QLineEdit()
+        self.profile_name_input.setPlaceholderText("Введите имя профиля")
+        self.profile_name_input.setClearButtonEnabled(True)
+
+        self.start_sim_button = QPushButton("Запустить симуляцию")
+        self.stop_sim_button = QPushButton("Стоп")
+        self.reset_button = QPushButton("Сброс")
+
+        self.title_label = QLabel("Параметры ПИД-регулятора")
+        self.result_label = QLabel("Введите параметры и нажмите 'Запустить симуляцию'.")
+        self.state_label = QLabel("Состояние симуляции: не запущена.")
+        self.controller_label = QLabel("ПИД-составляющие: ещё не считали.")
+
+    def _create_layouts(self):
+        main_layout = QVBoxLayout()
+
+        form_layout = QFormLayout()
+        form_layout.addRow("Kp:", self.kp_input)
+        form_layout.addRow("Ki:", self.ki_input)
+        form_layout.addRow("Kd:", self.kd_input)
+        form_layout.addRow("Setpoint:", self.setpoint_input)
+        form_layout.addRow("Profile name:", self.profile_name_input)
+
+        button_layout = QHBoxLayout()
+        button_layout.addWidget(self.start_sim_button)
+        button_layout.addWidget(self.stop_sim_button)
+        button_layout.addWidget(self.reset_button)
+
+        main_layout.addWidget(self.title_label)
+        main_layout.addLayout(form_layout)
+        main_layout.addLayout(button_layout)
+        main_layout.addWidget(self.result_label)
+        main_layout.addWidget(self.state_label)
+        main_layout.addWidget(self.controller_label)
+
+        self.central_widget.setLayout(main_layout)
+
+    def _connect_signals(self):
+        self.start_sim_button.clicked.connect(self.on_start_sim_clicked)
+        self.stop_sim_button.clicked.connect(self.on_stop_sim_clicked)
+        self.reset_button.clicked.connect(self.on_reset_button_clicked)
+
+    # -------- ЛОГИКА ДАННЫХ --------
+
+    def _collect_settings(self) -> PIDSettings:
+        kp=self.kp_input.value()
+        ki=self.ki_input.value()
+        kd=self.kd_input.value()
+        setpoint = self.setpoint_input.value()
+        profile_name = self.profile_name_input.text()
+
+        if not profile_name:
+            profile_name = "Без имени"
+
+        settings = PIDSettings(
+            kp = kp,
+            ki = ki,
+            kd = kd,
+            setpoint = setpoint,
+            profile_name = profile_name)
+        print (f"[MainWindow] Собрали настройки из формы : {settings}")
+        return settings
+
+    def _create_initial_state(self, settings: PIDSettings) -> SimulationState:
+        time = 0.0
+        pv = 0.0
+        error = settings.setpoint - pv
+        control = 0.0
+        is_running = True
+
+        state = SimulationState(
+            time=time,
+            pv=pv,
+            error=error,
+            control=control,
+            is_running=is_running,
+        )
+
+        print(f"[MainWindow] Создано начальное состояние симуляции: {state}")
+        return state
+
+
+#Это запуск окна
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    window = MainWindow()
+    window.show()
+    sys.exit(app.exec())
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

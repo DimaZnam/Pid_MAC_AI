@@ -1,0 +1,60 @@
+mport sys
+import os
+import json
+
+from dataclasses import dataclass
+
+from PySide6.QtCore import QTimer
+
+from PySide6.QtWidgets import (
+    QApplication,
+    QMainWindow,
+    QWidget,
+    QLabel,
+    QPushButton,
+    QLineEdit,
+    QDoubleSpinBox,
+    QVBoxLayout,
+    QHBoxLayout,
+    QFormLayout,
+    QFileDialog,
+    QMessageBox,
+)
+import pyqtgraph as pg  # библиотека для графиков[web:237][web:300]
+
+____________________________________________________________________
+____________Сам метод_______________________________________________
+____________________________________________________________________
+
+def set_object_names_recursive(layout, prefix=""):
+    """Автоматически присваивает objectName всем виджетам в layout"""
+    for i in range(layout.count()):
+        item = layout.itemAt(i)
+
+        # Если это виджет
+        widget = item.widget()
+        if widget and widget.objectName() == "":
+            widget.setObjectName(f"{prefix}widget_{i}")
+            widget.setToolTip(f"Виджет: {widget.objectName()}")
+
+        # Если это layout (рекурсия)
+        child_layout = item.layout()
+        if child_layout:
+            set_object_names_recursive(child_layout, prefix=f"{prefix}layout_{i}_")
+____________________________________________________________________
+____________Сам метод_______________________________________________
+____________________________________________________________________
+
+
+
+
+____________________________________________________________________
+____________Вставка перед выполнением экрана________________________
+____________________________________________________________________
+        set_object_names_recursive(main_layout)
+
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    window = MainWindow()
+    window.show()
+    sys.exit(app.exec())

@@ -1,0 +1,597 @@
+import os
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QMainWindow,
+    QWidget,
+    QLabel,
+    QPushButton,
+    QLineEdit,
+    QDoubleSpinBox,
+    QVBoxLayout,
+    QHBoxLayout,
+    QFormLayout,
+    QFileDialog,
+    QMessageBox,
+    QCheckBox,
+    QSpinBox,
+)
+import pyqtgraph as pg
+
+from pid.models import PIDSettings
+from pid.controller import PIDController
+from pid.simulation import SimulationState
+from services.file_service import FileService
+from services.network_service import NetworkService
+from services.sim_controller import SimulationController
+from utils.ui_debug import set_object_names_recursive
+from gui.pid_dashboard import PIDDashBoardWindow
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+
+        # Сервисы
+        self.file_service = FileService()
+        self.network_service = NetworkService()
+        self.sim_controller = SimulationController(self)
+
+        # GUI состояние
+        self.dt: float = 0.1
+        self.time_data: list[float] = []
+        self.pv_data: list[float] = []
+        self.sp_data: list[float] = []
+        self.pid_output_data: list[float] = []
+        self.p_data: list[float] = []
+        self.i_data: list[float] = []
+        self.d_data: list[float] = []
+        self.log_rows: list[dict] = []
+
+        self.one_step_filename = "one_step_state.json"
+
+        self.dashboard_window: PIDDashBoardWindow | None = None
+
+        self._setup_window()
+        self._create_widgets()
+        self._create_layouts()
+        self._connect_signals()
+        self._apply_styles()
+
+        # подписываемся на шаги симуляции
+        self.sim_controller.step_done.connect(self.on_simulation_step_done)
+
+    # ---------- Окно ----------
+
+    def _setup_window(self):
+        self.setWindowTitle("PID Simulator - PV/SP + P/I/D")
+        self.resize(1300, 750)
+
+    # ---------- Виджеты ----------
+
+    def _create_widgets(self):
+        self.central_widget = QWidget()
+        self.central_widget.setObjectName("centralwidget")
+        self.setCentralWidget(self.central_widget)
+
+        # Параметры ПИД
+        self.kp_input = QDoubleSpinBox()
+        self.kp_input.setRange(-1000.0, 1000.0)
+        self.kp_input.setDecimals(3)
+        self.kp_input.setSingleStep(0.1)
+        self.kp_input.setValue(1.0)
+
+        self.ki_input = QDoubleSpinBox()
+        self.ki_input.setRange(-1000.0, 1000.0)
+        self.ki_input.setDecimals(3)
+        self.ki_input.setSingleStep(0.1)
+        self.ki_input.setValue(0.0)
+
+        self.kd_input = QDoubleSpinBox()
+        self.kd_input.setRange(-1000.0, 1000.0)
+        self.kd_input.setDecimals(3)
+        self.kd_input.setSingleStep(0.1)
+        self.kd_input.setValue(0.0)
+
+        self.setpoint_input = QDoubleSpinBox()
+        self.setpoint_input.setRange(-10000.0, 10000.0)
+        self.setpoint_input.setDecimals(3)
+        self.setpoint_input.setSingleStep(1.0)
+        self.setpoint_input.setValue(100.0)
+
+        self.profile_name_input = QLineEdit()
+        self.profile_name_input.setPlaceholderText("Введите имя профиля")
+        self.profile_name_input.setClearButtonEnabled(True)
+
+        self.dt_input = QDoubleSpinBox()
+        self.dt_input.setRange(0.01, 5.0)
+        self.dt_input.setDecimals(3)
+        self.dt_input.setSingleStep(0.01)
+        self.dt_input.setValue(0.1)
+
+        # Режим: модель или только ПИД
+        self.simulate_process_checkbox = QCheckBox("Выбор между моделью и только ПИД-ом")
+        self.simulate_process_checkbox.setChecked(True)
+
+        # Кнопки
+        self.start_sim_button = QPushButton("Авто запуск")
+        self.stop_sim_button = QPushButton("Стоп")
+        self.step_button = QPushButton("Один шаг")
+        self.reset_button = QPushButton("Сброс")
+
+        self.save_profile_button = QPushButton("Сохранить профиль...")
+        self.load_profile_button = QPushButton("Загрузить профиль...")
+        self.save_log_button = QPushButton("Сохранить лог...")
+        self.open_dashboard_button = QPushButton("Открыть PID dashboard")
+
+        # Сеть
+        self.send_network_checkbox = QCheckBox("Отправлять данные по сети")
+        self.ip_input = QLineEdit()
+        self.ip_input.setText("127.0.0.1")
+        self.port_input = QSpinBox()
+        self.port_input.setRange(1, 65535)
+        self.port_input.setValue(5005)
+
+        # Текстовые метки
+        self.title_label = QLabel("Это: self.title_label")
+        self.result_label = QLabel("Это: self.result_label")
+        self.state_label = QLabel("Это: self.state_label")
+        self.controller_label = QLabel("Это: self.controller_label")
+        self.pid_terms_label = QLabel("P/I/D: ещё не считали.")
+        self.pid_output_label = QLabel("Выход ПИД: ещё не считали.")
+        self.pid_output_label.setStyleSheet(
+            """
+            font-size: 25pt;
+            border: 1px solid red;
+            """
+        )
+
+        # Верхний график PV/SP + выход ПИД
+        self.plot_widget = pg.PlotWidget()
+        self.plot_widget.setBackground("w")
+        self.plot_widget.setLabel("left", "PV / SP", units="percents")
+        self.plot_widget.setLabel("bottom", "Time", units="s")
+        self.plot_widget.addLegend()
+        self.pv_curve = self.plot_widget.plot([], [], pen=pg.mkPen("black", width=2), name="PV")
+        self.sp_curve = self.plot_widget.plot([],[],pen=pg.mkPen("red", style=pg.QtCore.Qt.DashLine, width=2),name="SP",)
+        self.PID_output_curve = self.plot_widget.plot([], [], pen=pg.mkPen("purple", width=2), name="PID_Output")
+
+        # Три нижних: P, I, D
+        self.p_plot_widget = pg.PlotWidget()
+        self.p_plot_widget.setBackground("w")
+        self.p_plot_widget.setLabel("left", "P", units="percents")
+        self.p_plot_widget.setLabel("bottom", "Time", units="s")
+        self.p_plot_widget.addLegend()
+        self.p_curve = self.p_plot_widget.plot(
+            [], [], pen=pg.mkPen("black", width=2), name="P"
+        )
+
+        self.i_plot_widget = pg.PlotWidget()
+        self.i_plot_widget.setBackground("w")
+        self.i_plot_widget.setLabel("left", "I", units="percents")
+        self.i_plot_widget.setLabel("bottom", "Time", units="s")
+        self.i_plot_widget.addLegend()
+        self.i_curve = self.i_plot_widget.plot(
+            [], [], pen=pg.mkPen("black", width=2), name="I"
+        )
+
+        self.d_plot_widget = pg.PlotWidget()
+        self.d_plot_widget.setBackground("w")
+        self.d_plot_widget.setLabel("left", "D", units="percents")
+        self.d_plot_widget.setLabel("bottom", "Time", units="s")
+        self.d_plot_widget.addLegend()
+        self.d_curve = self.d_plot_widget.plot(
+            [], [], pen=pg.mkPen("black", width=2), name="D"
+        )
+
+    # ---------- Layout-ы ----------
+
+    def _create_layouts(self):
+        main_layout = QHBoxLayout()
+        main_layout.setObjectName("main_layout")
+
+        # Левая колонка
+        left_layout = QVBoxLayout()
+        left_layout.setObjectName("left_layout")
+        left_layout.addWidget(self.title_label)
+
+        form_layout = QFormLayout()
+        form_layout.setObjectName("form_layout")
+        form_layout.addRow("Profile", self.profile_name_input)
+        form_layout.addRow("", QLabel("ПРОСТО СТРОКА РАЗДЕЛИТЕЛЬ"))
+        form_layout.addRow("Kp", self.kp_input)
+        form_layout.addRow("Ki", self.ki_input)
+        form_layout.addRow("Kd", self.kd_input)
+        form_layout.addRow("Setpoint", self.setpoint_input)
+        form_layout.addRow("dt", self.dt_input)
+        form_layout.addRow("Модель или ПИД", self.simulate_process_checkbox)
+
+        left_layout.addLayout(form_layout)
+
+        sim_buttons_layout = QHBoxLayout()
+        sim_buttons_layout.addWidget(self.start_sim_button)
+        sim_buttons_layout.addWidget(self.stop_sim_button)
+
+        step_reset_layout = QHBoxLayout()
+        step_reset_layout.addWidget(self.step_button)
+        step_reset_layout.addWidget(self.reset_button)
+
+        file_buttons_layout = QHBoxLayout()
+        file_buttons_layout.addWidget(self.save_profile_button)
+        file_buttons_layout.addWidget(self.load_profile_button)
+
+        left_layout.addLayout(sim_buttons_layout)
+        left_layout.addLayout(step_reset_layout)
+        left_layout.addLayout(file_buttons_layout)
+
+        net_layout = QHBoxLayout()
+        net_layout.addWidget(self.send_network_checkbox)
+        net_layout.addWidget(QLabel("IP:"))
+        net_layout.addWidget(self.ip_input)
+        net_layout.addWidget(QLabel("Port:"))
+        net_layout.addWidget(self.port_input)
+        left_layout.addLayout(net_layout)
+
+        dash_layout = QHBoxLayout()
+        dash_layout.addWidget(self.open_dashboard_button)
+        dash_layout.addWidget(self.save_log_button)
+        left_layout.addLayout(dash_layout)
+
+        left_layout.addWidget(self.pid_terms_label)
+        left_layout.addWidget(self.controller_label)
+        left_layout.addWidget(self.pid_output_label)
+
+        self.left_panel = QWidget()
+        self.left_panel.setObjectName("left_panel")
+        self.left_panel.setLayout(left_layout)
+
+        # Правая часть
+        central_layout = QVBoxLayout()
+        central_layout.setObjectName("central_layout")
+
+        top_layout = QVBoxLayout()
+        top_layout.addWidget(self.plot_widget)
+
+        bottom_layout = QHBoxLayout()
+        bottom_layout.addWidget(self.p_plot_widget)
+        bottom_layout.addWidget(self.i_plot_widget)
+        bottom_layout.addWidget(self.d_plot_widget)
+
+        central_layout.addLayout(top_layout)
+        central_layout.addLayout(bottom_layout, stretch=5)
+        central_layout.addWidget(self.result_label)
+        central_layout.addWidget(self.state_label)
+
+        self.graph_panel = QWidget()
+        self.graph_panel.setObjectName("graph_panel")
+        self.graph_panel.setLayout(central_layout)
+
+        main_layout.addWidget(self.left_panel)
+        main_layout.addWidget(self.graph_panel)
+
+        self.central_widget.setLayout(main_layout)
+
+        set_object_names_recursive(main_layout)
+
+    # ---------- Стили ----------
+
+    def _apply_styles(self):
+        self.central_widget.setStyleSheet(
+            """
+            QWidget#centralwidget {
+                background-color: #E5F0FF;
+            }
+            QWidget#left_panel {
+                background-color: #F5FAFF;
+                border: 2px solid #025669;
+                border-radius: 8px;
+            }
+            QWidget#graph_panel {
+                background-color: #FFFFFF;
+                border: 2px solid #0066CC;
+                border-radius: 8px;
+            }
+            QPushButton {
+                padding: 4px 8px;
+            }
+            QPushButton:hover {
+                background-color: #DDEEFF;
+            }
+            """
+        )
+
+    # ---------- Сигналы ----------
+
+    def _connect_signals(self):
+        self.start_sim_button.clicked.connect(self.on_start_sim_clicked)
+        self.stop_sim_button.clicked.connect(self.on_stop_sim_clicked)
+        self.step_button.clicked.connect(self.on_step_clicked)
+        self.reset_button.clicked.connect(self.on_reset_clicked)
+
+        self.save_profile_button.clicked.connect(self.on_save_profile_clicked)
+        self.load_profile_button.clicked.connect(self.on_load_profile_clicked)
+        self.save_log_button.clicked.connect(self.on_save_log_clicked)
+
+        self.send_network_checkbox.stateChanged.connect(self.on_send_network_state_changed)
+        self.open_dashboard_button.clicked.connect(self.on_open_dashboard_clicked)
+
+    # ---------- Вспомогательные ----------
+
+    def _collect_settings(self) -> PIDSettings:
+        kp = self.kp_input.value()
+        ki = self.ki_input.value()
+        kd = self.kd_input.value()
+        setpoint = self.setpoint_input.value()
+        profile_name = self.profile_name_input.text() or "Без имени"
+        simulate_process = self.simulate_process_checkbox.isChecked()
+        return PIDSettings(
+            kp=kp,
+            ki=ki,
+            kd=kd,
+            setpoint=setpoint,
+            profile_name=profile_name,
+            simulate_process=simulate_process,
+        )
+
+    def _reset_plot_data(self):
+        self.time_data.clear()
+        self.pv_data.clear()
+        self.sp_data.clear()
+        self.pid_output_data.clear()
+        self.p_data.clear()
+        self.i_data.clear()
+        self.d_data.clear()
+        self.log_rows.clear()
+
+        self.pv_curve.setData([], [])
+        self.sp_curve.setData([], [])
+        self.PID_output_curve.setData([], [])
+        self.p_curve.setData([], [])
+        self.i_curve.setData([], [])
+        self.d_curve.setData([], [])
+
+    def _update_settings_label(self, settings: PIDSettings):
+        text = (
+            f"Профиль: {settings.profile_name} | "
+            f"Kp={settings.kp:.3f}, Ki={settings.ki:.3f}, Kd={settings.kd:.3f}, "
+            f"Setpoint={settings.setpoint:.3f}, dt={self.dt:.3f}s"
+        )
+        self.result_label.setText(text)
+
+    def _update_state_label(self, state: SimulationState):
+        text = (
+            f"Состояние: t={state.time:.3f}, pv={state.pv:.3f}, "
+            f"error={state.error:.3f}, control={state.control:.3f}, "
+            f"running={state.is_running}"
+        )
+        self.state_label.setText(text)
+
+    def _update_controller_label(self, controller: PIDController):
+        text = (
+            f"ПИД: integral={controller.integral:.3f}, prev_error={controller.prev_error:.3f}"
+        )
+        self.controller_label.setText(text)
+
+    def _update_pid_terms_label(self, controller: PIDController):
+        text = f"P={controller.last_p:.3f}, I={controller.last_i:.3f}, D={controller.last_d:.3f}"
+        self.pid_terms_label.setText(text)
+
+    def _update_output_label(self, control_value: float):
+        """
+        Обновляет текстовую метку текущего выхода ПИД-регулятора.
+        control_value — это data["control"] (float).
+        """
+        self.pid_output_label.setText(f"Выход ПИД (u): {control_value:.3f}")
+
+    # ---------- Сеть ----------
+
+    def on_send_network_state_changed(self, state):
+        enabled = bool(state)
+        try:
+            self.network_service.set_enabled(enabled)
+        except Exception as e:
+            QMessageBox.warning(self, "Ошибка сети", str(e))
+            self.send_network_checkbox.setChecked(False)
+
+    def _send_udp_packet(self, state, settings, controller):
+        if not self.network_service.enabled:
+            return
+        ip = self.ip_input.text().strip() or "127.0.0.1"
+        port = self.port_input.value()
+        try:
+            self.network_service.send_state(ip, port, state, settings, controller)
+        except Exception as e:
+            QMessageBox.warning(self, "Ошибка отправки по сети", str(e))
+            self.send_network_checkbox.setChecked(False)
+            self.network_service.set_enabled(False)
+
+    # ---------- Симуляция ----------
+
+    def _init_simulation_from_gui(self):
+        dt_value = max(self.dt_input.value(), 0.01)
+        self.dt_input.setValue(dt_value)
+        self.dt = dt_value
+        self.sim_controller.set_dt(self.dt)
+
+        settings = self._collect_settings()
+        self.sim_controller.apply_settings(settings)
+
+        state = self.sim_controller.engine.state
+        controller = self.sim_controller.engine.controller
+
+        self._reset_plot_data()
+
+        self.time_data.append(state.time)
+        self.pv_data.append(state.pv)
+        self.sp_data.append(settings.setpoint)
+        self.pid_output_data.append(0.0)
+        self.p_data.append(0.0)
+        self.i_data.append(0.0)
+        self.d_data.append(0.0)
+
+        self.pv_curve.setData(self.time_data, self.pv_data)
+        self.sp_curve.setData(self.time_data, self.sp_data)
+        self.PID_output_curve.setData(self.time_data, self.pid_output_data)
+        self.p_curve.setData(self.time_data, self.p_data)
+        self.i_curve.setData(self.time_data, self.i_data)
+        self.d_curve.setData(self.time_data, self.d_data)
+
+        self._update_settings_label(settings)
+        self._update_state_label(state)
+        self._update_controller_label(controller)
+        self._update_pid_terms_label(controller)
+        self._update_output_label(0.0)
+
+        if self.dashboard_window is not None:
+            self.dashboard_window.sync_from_engine(self.sim_controller.engine)
+
+    def on_start_sim_clicked(self):
+        if self.sim_controller.engine.state is None or self.sim_controller.engine.settings is None:
+            self._init_simulation_from_gui()
+        self.sim_controller.start()
+        self._update_state_label(self.sim_controller.engine.state)
+
+    def on_stop_sim_clicked(self):
+        self.sim_controller.stop()
+        self._update_state_label(self.sim_controller.engine.state)
+        self.controller_label.setText("ПИД: симуляция остановлена.")
+
+    def on_reset_clicked(self):
+        self.kp_input.setValue(1.0)
+        self.ki_input.setValue(0.0)
+        self.kd_input.setValue(0.0)
+        self.setpoint_input.setValue(100.0)
+        self.profile_name_input.clear()
+        self.dt_input.setValue(0.1)
+
+        self.sim_controller.stop()
+        self.sim_controller.engine._settings = None
+        self.sim_controller.engine._state = None
+        if self.sim_controller.engine.controller:
+            self.sim_controller.engine.controller.reset()
+
+        self._reset_plot_data()
+        self.result_label.setText("Введите параметры и нажмите 'Авто запуск' или 'Один шаг'.")
+        self.state_label.setText("Состояние симуляции: не запущена.")
+        self.controller_label.setText("ПИД: нет данных.")
+        self.pid_terms_label.setText("P/I/D: ещё не считали.")
+        self._update_output_label(0.0)
+
+        if self.dashboard_window is not None:
+            self.dashboard_window.sync_from_engine(self.sim_controller.engine)
+
+    def on_step_clicked(self):
+        if self.sim_controller.engine.state is None or self.sim_controller.engine.settings is None:
+            self._init_simulation_from_gui()
+        data = self.sim_controller.single_step()
+        if data is not None:
+            self.on_simulation_step_done(data)
+            # сохранить состояние одного шага
+            try:
+                settings = self.sim_controller.engine.settings
+                state = self.sim_controller.engine.state
+                controller = self.sim_controller.engine.controller
+                if settings and state and controller:
+                    self.file_service.save_one_step_state(
+                        self.one_step_filename, settings, state, controller
+                    )
+            except Exception as e:
+                QMessageBox.warning(self, "Ошибка сохранения шага", str(e))
+
+    def on_simulation_step_done(self, data: dict):
+        self.log_rows.append(data)
+
+        self.time_data.append(data["time"])
+        self.pv_data.append(data["pv"])
+        self.sp_data.append(data["setpoint"])
+        self.pid_output_data.append(data["control"])
+        self.p_data.append(data["P"])
+        self.i_data.append(data["I"])
+        self.d_data.append(data["D"])
+
+        max_points = 500
+        if len(self.time_data) > max_points:
+            self.time_data = self.time_data[-max_points:]
+            self.pv_data = self.pv_data[-max_points:]
+            self.sp_data = self.sp_data[-max_points:]
+            self.pid_output_data = self.pid_output_data[-max_points:]
+            self.p_data = self.p_data[-max_points:]
+            self.i_data = self.i_data[-max_points:]
+            self.d_data = self.d_data[-max_points:]
+
+        self.pv_curve.setData(self.time_data, self.pv_data)
+        self.sp_curve.setData(self.time_data, self.sp_data)
+        self.PID_output_curve.setData(self.time_data, self.pid_output_data)
+        self.p_curve.setData(self.time_data, self.p_data)
+        self.i_curve.setData(self.time_data, self.i_data)
+        self.d_curve.setData(self.time_data, self.d_data)
+
+        state = self.sim_controller.engine.state
+        controller = self.sim_controller.engine.controller
+        settings = self.sim_controller.engine.settings
+
+        self._update_state_label(state)
+        self._update_controller_label(controller)
+        self._update_pid_terms_label(controller)
+        self._update_output_label(data["control"])
+        self._send_udp_packet(state, settings, controller)
+
+        if self.dashboard_window is not None:
+            self.dashboard_window.update_from_step(data, self.sim_controller.engine)
+
+    # ---------- Профили и лог ----------
+
+    def on_save_profile_clicked(self):
+        settings = self._collect_settings()
+        filename, _ = QFileDialog.getSaveFileName(
+            self, "Сохранить профиль как...", os.getcwd(), "JSON files (*.json);;All files (*.*)"
+        )
+        if not filename:
+            return
+        try:
+            self.file_service.save_profile(settings, filename)
+        except Exception as e:
+            QMessageBox.warning(self, "Ошибка сохранения", str(e))
+
+    def on_load_profile_clicked(self):
+        filename, _ = QFileDialog.getOpenFileName(
+            self, "Загрузить профиль", os.getcwd(), "JSON files (*.json);;All files (*.*)"
+        )
+        if not filename:
+            return
+        try:
+            data = self.file_service.load_first_profile(filename)
+        except Exception as e:
+            QMessageBox.warning(self, "Ошибка загрузки", str(e))
+            return
+        if not data:
+            QMessageBox.information(self, "Пустой файл", "В файле нет профилей.")
+            return
+        self.profile_name_input.setText(str(data.get("profile_name", "")))
+        self.kp_input.setValue(float(data.get("kp", 0.0)))
+        self.ki_input.setValue(float(data.get("ki", 0.0)))
+        self.kd_input.setValue(float(data.get("kd", 0.0)))
+        self.setpoint_input.setValue(float(data.get("setpoint", 0.0)))
+
+    def on_save_log_clicked(self):
+        if not self.log_rows:
+            QMessageBox.information(self, "Нет данных", "Лог пуст — ещё не было шагов.")
+            return
+        filename, _ = QFileDialog.getSaveFileName(
+            self, "Сохранить лог симуляции", os.getcwd(), "CSV files (*.csv);;All files (*.*)"
+        )
+        if not filename:
+            return
+        try:
+            self.file_service.save_log_csv(filename, self.log_rows)
+        except Exception as e:
+            QMessageBox.warning(self, "Ошибка сохранения лога", str(e))
+
+    # ---------- Dashboard ----------
+
+    def on_open_dashboard_clicked(self):
+        if self.dashboard_window is None:
+            self.dashboard_window = PIDDashBoardWindow(self.sim_controller.engine)
+        self.dashboard_window.show()
+        self.dashboard_window.raise_()
+        self.dashboard_window.activateWindow()

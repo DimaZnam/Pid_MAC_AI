@@ -1,0 +1,207 @@
+# Конструктор окна.
+    # Он автоматически вызывается, когда мы создаём объект MainWindow().
+    def __init__(self):
+        # Вызываем конструктор родительского класса.
+        # Это обязательная базовая инициализация окна Qt.
+        super().__init__()
+
+        # Устанавливаем заголовок окна.
+        self.setWindowTitle("PID Simulator - Урок 4")
+
+        # Задаём начальный размер окна.
+        self.resize(700, 400)
+
+        # Создаём центральный виджет.
+        # В QMainWindow содержимое обычно размещают не напрямую,
+        # а через специальный центральный контейнер QWidget.
+        central_widget = QWidget()
+
+        # Назначаем central_widget центральной областью окна.
+        self.setCentralWidget(central_widget)
+
+        # Создаём главный вертикальный layout.
+        # В нём сверху будет форма, затем кнопка, затем результат.
+        main_layout = QVBoxLayout()
+
+        # Создаём form layout.
+        # Он удобно размещает подписи слева, а поля справа.
+        form_layout = QFormLayout()
+
+        # -------------------------
+        # БЛОК 1. СОЗДАЁМ ПОЛЯ ВВОДА
+        # -------------------------
+
+        # Создаём поле для коэффициента Kp.
+        self.kp_input = QDoubleSpinBox()
+
+        # Минимально допустимое значение Kp.
+        self.kp_input.setMinimum(-1000.0)
+
+        # Максимально допустимое значение Kp.
+        self.kp_input.setMaximum(1000.0)
+
+        # Количество знаков после запятой.
+        self.kp_input.setDecimals(3)
+
+        # Шаг изменения при нажатии стрелок.
+        self.kp_input.setSingleStep(0.1)
+
+        # Начальное значение Kp.
+        self.kp_input.setValue(1.0)
+
+        # Создаём поле для коэффициента Ki.
+        self.ki_input = QDoubleSpinBox()
+
+        # Минимально допустимое значение Ki.
+        self.ki_input.setMinimum(-1000.0)
+
+        # Максимально допустимое значение Ki.
+        self.ki_input.setMaximum(1000.0)
+
+        # Количество знаков после запятой.
+        self.ki_input.setDecimals(3)
+
+        # Шаг изменения значения.
+        self.ki_input.setSingleStep(0.1)
+
+        # Начальное значение Ki.
+        self.ki_input.setValue(0.0)
+
+        # Создаём поле для коэффициента Kd.
+        self.kd_input = QDoubleSpinBox()
+
+        # Минимально допустимое значение Kd.
+        self.kd_input.setMinimum(-1000.0)
+
+        # Максимально допустимое значение Kd.
+        self.kd_input.setMaximum(1000.0)
+
+        # Количество знаков после запятой.
+        self.kd_input.setDecimals(3)
+
+        # Шаг изменения значения.
+        self.kd_input.setSingleStep(0.1)
+
+        # Начальное значение Kd.
+        self.kd_input.setValue(0.0)
+
+        # Создаём поле для уставки.
+        self.setpoint_input = QDoubleSpinBox()
+
+        # Минимальное допустимое значение уставки.
+        self.setpoint_input.setMinimum(-10000.0)
+
+        # Максимальное допустимое значение уставки.
+        self.setpoint_input.setMaximum(10000.0)
+
+        # Количество знаков после запятой.
+        self.setpoint_input.setDecimals(3)
+
+        # Шаг изменения уставки.
+        self.setpoint_input.setSingleStep(1.0)
+
+        # Начальное значение уставки.
+        self.setpoint_input.setValue(100.0)
+
+        # Создаём текстовое поле для имени профиля.
+        self.profile_name_input = QLineEdit()
+
+        # Добавляем подсказку в пустое поле.
+        self.profile_name_input.setPlaceholderText("Введите имя профиля")
+
+        # -------------------------
+        # БЛОК 2. СОБИРАЕМ ФОРМУ
+        # -------------------------
+
+        # Добавляем строку с Kp в форму.
+        form_layout.addRow("Kp:", self.kp_input)
+
+        # Добавляем строку с Ki в форму.
+        form_layout.addRow("Ki:", self.ki_input)
+
+        # Добавляем строку с Kd в форму.
+        form_layout.addRow("Kd:", self.kd_input)
+
+        # Добавляем строку с уставкой в форму.
+        form_layout.addRow("Setpoint:", self.setpoint_input)
+
+        # Добавляем строку с именем профиля в форму.
+        form_layout.addRow("Profile name:", self.profile_name_input)
+
+        # -------------------------
+        # БЛОК 3. СОЗДАЁМ КНОПКУ И ПОДПИСЬ
+        # -------------------------
+
+        # Создаём кнопку запуска.
+        self.start_button = QPushButton("Запустить")
+        self.stop_button = QPushButton("Остановить")
+        # Создаём подпись для отображения результата.
+        self.result_label = QLabel("Нажмите кнопку, чтобы считать значения из формы.")
+
+        # -------------------------
+        # БЛОК 4. СОБИРАЕМ ОСНОВНОЙ ИНТЕРФЕЙС
+        # -------------------------
+
+        # Добавляем форму в главный layout.
+        main_layout.addLayout(form_layout)
+
+        # Добавляем кнопку под формой.
+        main_layout.addWidget(self.start_button)
+        main_layout.addWidget(self.stop_button)
+        # Добавляем подпись результата под кнопкой.
+        main_layout.addWidget(self.result_label)
+
+        # Назначаем главный layout центральному виджету.
+        # После этого всё содержимое реально отображается в окне.
+        central_widget.setLayout(main_layout)
+
+        # -------------------------
+        # БЛОК 5. ПОДКЛЮЧАЕМ КНОПКУ
+        # -------------------------
+
+        # Соединяем сигнал clicked кнопки с методом on_start_button_clicked.
+        # Это значит: когда пользователь нажмёт кнопку,
+        # Qt автоматически вызовет наш метод.
+        self.start_button.clicked.connect(self.on_start_button_clicked)
+        self.stop_button.clicked.connect(self.on_stop_button_cliked)
+    # Это метод-обработчик нажатия кнопки.
+    # Он будет вызван автоматически, когда пользователь нажмёт "Запустить".
+    def on_start_button_clicked(self):
+        # Считываем текущее значение Kp из поля
+        kp = self.kp_input.value()
+
+        # Считываем текущее значение Ki из поля.
+        ki = self.ki_input.value()
+
+        # Считываем текущее значение Kd из поля.
+        kd = self.kd_input.value()
+
+        # Считываем текущее значение уставки из поля.
+        setpoint = self.setpoint_input.value()
+
+        # Считываем текст из поля имени профиля.
+        profile_name = self.profile_name_input.text()
+
+        # Если пользователь не ввёл имя профиля,
+        # то подставим понятный текст по умолчанию.
+        if not profile_name:
+            profile_name = "Без имени"
+
+        # Формируем итоговую строку с параметрами.
+        # :.3f означает отображение числа с тремя знаками после запятой.
+        result_text = (
+            f"Профиль: {profile_name} | "
+            f"Kp = {kp:.3f}, "
+            f"Ki = {ki:.3f}, "
+            f"Kd = {kd:.3f}, "
+            f"Setpoint = {setpoint:.3f}"
+        )
+
+        # Устанавливаем сформированный текст в QLabel.
+        # После этого подпись в окне изменится.
+        self.result_label.setText(result_text)
+
+    # Этот блок выполнится только при прямом запуске файла main.py.
+    def on_stop_button_cliked(self):
+        result_text = ("Очищено")
+        self.result_label.setText(result_text)

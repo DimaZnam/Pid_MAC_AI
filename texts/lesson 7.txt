@@ -1,0 +1,349 @@
+# Импортируем модуль sys.
+# Он нужен для запуска QApplication и корректного завершения приложения.
+import sys
+
+# Импортируем dataclass из стандартной библиотеки Python.
+# Он нужен для удобного описания моделей данных.
+from dataclasses import dataclass
+
+# Импортируем нужные классы из PySide6.QtWidgets.
+from PySide6.QtWidgets import (
+    QApplication,
+    QMainWindow,
+    QWidget,
+    QLabel,
+    QPushButton,
+    QLineEdit,
+    QDoubleSpinBox,
+    QVBoxLayout,
+    QHBoxLayout,
+    QFormLayout,
+)
+
+
+# Dataclass для хранения настроек ПИД.
+# Это данные, которые пользователь вводит в форму.
+@dataclass
+class PIDSettings:
+    # Коэффициент пропорциональной части.
+    kp: float
+
+    # Коэффициент интегральной части.
+    ki: float
+
+    # Коэффициент дифференциальной части.
+    kd: float
+
+    # Уставка.
+    setpoint: float
+
+    # Имя профиля.
+    profile_name: str
+
+
+# Dataclass для хранения текущего состояния симуляции.
+# Это уже не "что ввёл пользователь", а "что сейчас происходит в процессе".
+@dataclass
+class SimulationState:
+    # Текущее время симуляции.
+    time: float
+
+    # Текущее значение процесса (process value).
+    pv: float
+
+    # Текущее значение ошибки.
+    error: float
+
+    # Текущее управляющее воздействие.
+    control: float
+
+    # Флаг: симуляция запущена или нет.
+    is_running: bool
+
+
+# Главное окно приложения.
+class MainWindow(QMainWindow):
+
+    # Конструктор окна.
+    def __init__(self):
+        # Вызываем конструктор родительского класса.
+        super().__init__()
+
+        # Создаём атрибут для хранения текущих настроек.
+        # Пока в начале программы настроек ещё нет, поэтому None.
+        self.current_settings = None
+
+        # Создаём атрибут для хранения текущего состояния симуляции.
+        # До запуска симуляции состояния тоже нет.
+        self.current_state = None
+
+        # Настраиваем окно.
+        self._setup_window()
+
+        # Создаём виджеты.
+        self._create_widgets()
+
+        # Создаём layout-ы.
+        self._create_layouts()
+
+        # Подключаем сигналы.
+        self._connect_signals()
+
+    # Метод базовой настройки окна.
+    def _setup_window(self):
+        # Устанавливаем заголовок окна.
+        self.setWindowTitle("PID Simulator - Урок 7")
+
+        # Устанавливаем размер окна.
+        self.resize(780, 480)
+
+    # Метод создания всех виджетов.
+    def _create_widgets(self):
+        # Создаём центральный виджет.
+        self.central_widget = QWidget()
+
+        # Устанавливаем его как центральную область окна.
+        self.setCentralWidget(self.central_widget)
+
+        # -------------------------
+        # ПОЛЯ ВВОДА
+        # -------------------------
+
+        # Поле Kp.
+        self.kp_input = QDoubleSpinBox()
+        self.kp_input.setMinimum(-1000.0)
+        self.kp_input.setMaximum(1000.0)
+        self.kp_input.setDecimals(3)
+        self.kp_input.setSingleStep(0.1)
+        self.kp_input.setValue(1.0)
+
+        # Поле Ki.
+        self.ki_input = QDoubleSpinBox()
+        self.ki_input.setMinimum(-1000.0)
+        self.ki_input.setMaximum(1000.0)
+        self.ki_input.setDecimals(3)
+        self.ki_input.setSingleStep(0.1)
+        self.ki_input.setValue(0.0)
+
+        # Поле Kd.
+        self.kd_input = QDoubleSpinBox()
+        self.kd_input.setMinimum(-1000.0)
+        self.kd_input.setMaximum(1000.0)
+        self.kd_input.setDecimals(3)
+        self.kd_input.setSingleStep(0.1)
+        self.kd_input.setValue(0.0)
+
+        # Поле уставки.
+        self.setpoint_input = QDoubleSpinBox()
+        self.setpoint_input.setMinimum(-10000.0)
+        self.setpoint_input.setMaximum(10000.0)
+        self.setpoint_input.setDecimals(3)
+        self.setpoint_input.setSingleStep(1.0)
+        self.setpoint_input.setValue(100.0)
+
+        # Поле имени профиля.
+        self.profile_name_input = QLineEdit()
+        self.profile_name_input.setPlaceholderText("Введите имя профиля")
+        self.profile_name_input.setClearButtonEnabled(True)
+
+        # -------------------------
+        # КНОПКИ
+        # -------------------------
+
+        # Кнопка запуска.
+        self.start_button = QPushButton("Запустить")
+
+        # Кнопка сброса.
+        self.reset_button = QPushButton("Сброс")
+
+        # -------------------------
+        # ПОДПИСИ
+        # -------------------------
+
+        # Заголовок блока параметров.
+        self.title_label = QLabel("Параметры ПИД-регулятора")
+
+        # Подпись для отображения настроек.
+        self.result_label = QLabel("Введите параметры и нажмите 'Запустить'.")
+
+        # Подпись для отображения текущего состояния симуляции.
+        self.state_label = QLabel("Состояние симуляции: не запущена.")
+
+    # Метод сборки интерфейса.
+    def _create_layouts(self):
+        # Главный вертикальный layout.
+        main_layout = QVBoxLayout()
+
+        # Layout формы.
+        form_layout = QFormLayout()
+
+        # Добавляем поля в форму.
+        form_layout.addRow("Kp:", self.kp_input)
+        form_layout.addRow("Ki:", self.ki_input)
+        form_layout.addRow("Kd:", self.kd_input)
+        form_layout.addRow("Setpoint:", self.setpoint_input)
+        form_layout.addRow("Profile name:", self.profile_name_input)
+
+        # Горизонтальный layout для кнопок.
+        button_layout = QHBoxLayout()
+        button_layout.addWidget(self.start_button)
+        button_layout.addWidget(self.reset_button)
+
+        # Собираем основной интерфейс.
+        main_layout.addWidget(self.title_label)
+        main_layout.addLayout(form_layout)
+        main_layout.addLayout(button_layout)
+        main_layout.addWidget(self.result_label)
+        main_layout.addWidget(self.state_label)
+
+        # Назначаем layout центральному виджету.
+        self.central_widget.setLayout(main_layout)
+
+    # Метод подключения сигналов.
+    def _connect_signals(self):
+        # Подключаем кнопку запуска.
+        self.start_button.clicked.connect(self.on_start_button_clicked)
+
+        # Подключаем кнопку сброса.
+        self.reset_button.clicked.connect(self.on_reset_button_clicked)
+
+    # Метод сбора настроек из формы.
+    def _collect_settings(self):
+        # Читаем числовые значения из формы.
+        kp = self.kp_input.value()
+        ki = self.ki_input.value()
+        kd = self.kd_input.value()
+        setpoint = self.setpoint_input.value()
+
+        # Читаем имя профиля.
+        profile_name = self.profile_name_input.text()
+
+        # Если имя профиля не задано, используем значение по умолчанию.
+        if not profile_name:
+            profile_name = "Без имени"
+
+        # Собираем настройки в объект PIDSettings.
+        settings = PIDSettings(
+            kp=kp,
+            ki=ki,
+            kd=kd,
+            setpoint=setpoint,
+            profile_name=profile_name,
+        )
+
+        # Возвращаем объект настроек.
+        return settings
+
+    # Метод создания начального состояния симуляции.
+    def _create_initial_state(self, settings):
+        # Начальное время равно нулю.
+        time = 0.0
+
+        # Начальное значение процесса пока принимаем равным нулю.
+        pv = 0.0
+
+        # Начальная ошибка - это уставка минус текущее значение процесса.
+        error = settings.setpoint - pv
+
+        # Управляющее воздействие пока равно нулю.
+        control = 0.0
+
+        # После нажатия "Запустить" считаем, что симуляция активна.
+        is_running = True
+
+        # Создаём объект SimulationState.
+        state = SimulationState(
+            time=time,
+            pv=pv,
+            error=error,
+            control=control,
+            is_running=is_running,
+        )
+
+        # Возвращаем начальное состояние.
+        return state
+
+    # Метод обновления подписи с настройками.
+    def _update_settings_label(self, settings):
+        # Формируем красивую строку по данным settings.
+        result_text = (
+            f"Профиль: {settings.profile_name} | "
+            f"Kp = {settings.kp:.3f}, "
+            f"Ki = {settings.ki:.3f}, "
+            f"Kd = {settings.kd:.3f}, "
+            f"Setpoint = {settings.setpoint:.3f}"
+        )
+
+        # Показываем строку в QLabel.
+        self.result_label.setText(result_text)
+
+    # Метод обновления подписи состояния.
+    def _update_state_label(self, state):
+        # Формируем строку по состоянию симуляции.
+        state_text = (
+            f"Состояние симуляции: "
+            f"time = {state.time:.3f}, "
+            f"pv = {state.pv:.3f}, "
+            f"error = {state.error:.3f}, "
+            f"control = {state.control:.3f}, "
+            f"is_running = {state.is_running}"
+        )
+
+        # Показываем строку в QLabel.
+        self.state_label.setText(state_text)
+
+    # Обработчик кнопки "Запустить".
+    def on_start_button_clicked(self):
+        # Считываем настройки из формы.
+        settings = self._collect_settings()
+
+        # Сохраняем их в атрибуте окна.
+        self.current_settings = settings
+
+        # Создаём начальное состояние симуляции на основе настроек.
+        state = self._create_initial_state(settings)
+
+        # Сохраняем текущее состояние в атрибуте окна.
+        self.current_state = state
+
+        # Обновляем подпись с настройками.
+        self._update_settings_label(settings)
+
+        # Обновляем подпись состояния.
+        self._update_state_label(state)
+
+    # Обработчик кнопки "Сброс".
+    def on_reset_button_clicked(self):
+        # Возвращаем значения полей к значениям по умолчанию.
+        self.kp_input.setValue(1.0)
+        self.ki_input.setValue(0.0)
+        self.kd_input.setValue(0.0)
+        self.setpoint_input.setValue(100.0)
+
+        # Очищаем имя профиля.
+        self.profile_name_input.clear()
+
+        # Сбрасываем текущие данные в памяти окна.
+        self.current_settings = None
+        self.current_state = None
+
+        # Возвращаем исходный текст подписи настроек.
+        self.result_label.setText("Введите параметры и нажмите 'Запустить'.")
+
+        # Возвращаем исходный текст подписи состояния.
+        self.state_label.setText("Состояние симуляции: не запущена.")
+
+
+# Точка входа в программу.
+if __name__ == "__main__":
+    # Создаём объект приложения Qt.
+    app = QApplication(sys.argv)
+
+    # Создаём главное окно.
+    window = MainWindow()
+
+    # Показываем окно.
+    window.show()
+
+    # Запускаем цикл обработки событий Qt.
+    sys.exit(app.exec())

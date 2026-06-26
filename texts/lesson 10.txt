@@ -1,0 +1,394 @@
+import sys
+from dataclasses import dataclass
+
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import (
+    QApplication,
+    QMainWindow,
+    QWidget,
+    QLabel,
+    QPushButton,
+    QLineEdit,
+    QDoubleSpinBox,
+    QVBoxLayout,
+    QHBoxLayout,
+    QFormLayout,
+)
+
+import pyqtgraph as pg  # библиотека для быстрых графиков в Qt[web:211][web:213]
+
+
+# -------------------------
+# МОДЕЛИ ДАННЫХ
+# -------------------------
+
+@dataclass
+class PIDSettings:
+    kp: float
+    ki: float
+    kd: float
+    setpoint: float
+    profile_name: str
+
+
+@dataclass
+class SimulationState:
+    time: float
+    pv: float
+    error: float
+    control: float
+    is_running: bool
+
+
+# -------------------------
+# ПИД-КОНТРОЛЛЕР
+# -------------------------
+
+class PIDController:
+    def __init__(self, kp: float, ki: float, kd: float):
+        self.kp = kp
+        self.ki = ki
+        self.kd = kd
+        self.integral = 0.0
+        self.prev_error = 0.0
+        self.first_run = True
+
+    def reset(self):
+        self.integral = 0.0
+        self.prev_error = 0.0
+        self.first_run = True
+
+    def compute_control(self, error: float, dt: float) -> float:
+        p = self.kp * error
+        self.integral += error * dt
+        i = self.ki * self.integral
+
+        if self.first_run:
+            d = 0.0
+            self.first_run = False
+        else:
+            derivative = (error - self.prev_error) / dt
+            d = self.kd * derivative
+
+        self.prev_error = error
+        control = p + i + d
+        return control
+
+
+# -------------------------
+# ГЛАВНОЕ ОКНО С ГРАФИКОМ
+# -------------------------
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+
+        # Модели
+        self.current_settings: PIDSettings | None = None
+        self.current_state: SimulationState | None = None
+        self.pid_controller: PIDController | None = None
+
+        # Таймер
+        self.timer = QTimer()
+        self.is_simulation_running = False
+        self.dt = 0.1  # шаг по времени, сек
+
+        # Данные для графика
+        self.time_data: list[float] = []
+        self.pv_data: list[float] = []
+        self.sp_data: list[float] = []
+
+        self._setup_window()
+        self._create_widgets()
+        self._create_layouts()
+        self._connect_signals()
+
+        # Таймер вызывает on_timer_step() каждые 100 мс
+        self.timer.timeout.connect(self.on_timer_step)
+
+    def _setup_window(self):
+        self.setWindowTitle("PID Simulator - Урок 10 (график процесса)")
+        self.resize(1000, 600)
+
+    def _create_widgets(self):
+        self.central_widget = QWidget()
+        self.setCentralWidget(self.central_widget)
+
+        # Поля ввода
+        self.kp_input = QDoubleSpinBox()
+        self.kp_input.setRange(-1000.0, 1000.0)
+        self.kp_input.setDecimals(3)
+        self.kp_input.setSingleStep(0.1)
+        self.kp_input.setValue(1.0)
+
+        self.ki_input = QDoubleSpinBox()
+        self.ki_input.setRange(-1000.0, 1000.0)
+        self.ki_input.setDecimals(3)
+        self.ki_input.setSingleStep(0.1)
+        self.ki_input.setValue(0.0)
+
+        self.kd_input = QDoubleSpinBox()
+        self.kd_input.setRange(-1000.0, 1000.0)
+        self.kd_input.setDecimals(3)
+        self.kd_input.setSingleStep(0.1)
+        self.kd_input.setValue(0.0)
+
+        self.setpoint_input = QDoubleSpinBox()
+        self.setpoint_input.setRange(-10000.0, 10000.0)
+        self.setpoint_input.setDecimals(3)
+        self.setpoint_input.setSingleStep(1.0)
+        self.setpoint_input.setValue(100.0)
+
+        self.profile_name_input = QLineEdit()
+        self.profile_name_input.setPlaceholderText("Введите имя профиля")
+        self.profile_name_input.setClearButtonEnabled(True)
+
+        # Кнопки
+        self.start_sim_button = QPushButton("Запустить симуляцию")
+        self.stop_sim_button = QPushButton("Стоп")
+        self.reset_button = QPushButton("Сброс")
+
+        # Подписи
+        self.title_label = QLabel("Параметры ПИД-регулятора")
+        self.result_label = QLabel("Введите параметры и нажмите 'Запустить симуляцию'.")
+        self.state_label = QLabel("Состояние симуляции: не запущена.")
+        self.controller_label = QLabel("ПИД-составляющие: ещё не считали.")
+
+        # Виджет графика
+        self.plot_widget = pg.PlotWidget()
+        self.plot_widget.setBackground("w")  # белый фон[web:211]
+        self.plot_widget.setLabel("left", "PV / SP")
+        self.plot_widget.setLabel("bottom", "Time", units="s")
+        self.plot_widget.addLegend()  # легенда для кривых[web:211][web:217]
+
+        # Линии на графике:
+        # pv_curve — текущее значение процесса
+        # sp_curve — уставка (горизонтальная линия)
+        self.pv_curve = self.plot_widget.plot(
+            [], [],
+            pen=pg.mkPen(color="b", width=2),
+            name="PV",
+        )
+        self.sp_curve = self.plot_widget.plot(
+            [], [],
+            pen=pg.mkPen(color="r", style=pg.QtCore.Qt.DashLine, width=2),
+            name="Setpoint",
+        )
+
+    def _create_layouts(self):
+        main_layout = QVBoxLayout()
+
+        # Форма параметров
+        form_layout = QFormLayout()
+        form_layout.addRow("Kp:", self.kp_input)
+        form_layout.addRow("Ki:", self.ki_input)
+        form_layout.addRow("Kd:", self.kd_input)
+        form_layout.addRow("Setpoint:", self.setpoint_input)
+        form_layout.addRow("Profile name:", self.profile_name_input)
+
+        # Кнопки
+        button_layout = QHBoxLayout()
+        button_layout.addWidget(self.start_sim_button)
+        button_layout.addWidget(self.stop_sim_button)
+        button_layout.addWidget(self.reset_button)
+
+        # Сборка верха (формы и кнопок)
+        main_layout.addWidget(self.title_label)
+        main_layout.addLayout(form_layout)
+        main_layout.addLayout(button_layout)
+
+        # Добавляем подписи
+        main_layout.addWidget(self.result_label)
+        main_layout.addWidget(self.state_label)
+        main_layout.addWidget(self.controller_label)
+
+        # Внизу — график
+        main_layout.addWidget(self.plot_widget, stretch=1)
+
+        self.central_widget.setLayout(main_layout)
+
+    def _connect_signals(self):
+        self.start_sim_button.clicked.connect(self.on_start_sim_clicked)
+        self.stop_sim_button.clicked.connect(self.on_stop_sim_clicked)
+        self.reset_button.clicked.connect(self.on_reset_button_clicked)
+
+    # ---------- Работа с данными ----------
+
+    def _collect_settings(self) -> PIDSettings:
+        kp = self.kp_input.value()
+        ki = self.ki_input.value()
+        kd = self.kd_input.value()
+        setpoint = self.setpoint_input.value()
+        profile_name = self.profile_name_input.text() or "Без имени"
+        return PIDSettings(kp=kp, ki=ki, kd=kd, setpoint=setpoint, profile_name=profile_name)
+
+    def _create_initial_state(self, settings: PIDSettings) -> SimulationState:
+        time = 0.0
+        pv = 0.0
+        error = settings.setpoint - pv
+        control = 0.0
+        is_running = True
+        return SimulationState(time=time, pv=pv, error=error, control=control, is_running=is_running)
+
+    # ---------- Обновление подписей ----------
+
+    def _update_settings_label(self, settings: PIDSettings):
+        text = (
+            f"Профиль: {settings.profile_name} | "
+            f"Kp = {settings.kp:.3f}, "
+            f"Ki = {settings.ki:.3f}, "
+            f"Kd = {settings.kd:.3f}, "
+            f"Setpoint = {settings.setpoint:.3f}"
+        )
+        self.result_label.setText(text)
+
+    def _update_state_label(self, state: SimulationState):
+        text = (
+            f"Состояние симуляции: "
+            f"time = {state.time:.3f}, "
+            f"pv = {state.pv:.3f}, "
+            f"error = {state.error:.3f}, "
+            f"control = {state.control:.3f}, "
+            f"is_running = {state.is_running}"
+        )
+        self.state_label.setText(text)
+
+    def _update_controller_label(self, controller: PIDController):
+        text = (
+            f"Внутреннее состояние ПИД: "
+            f"integral = {controller.integral:.3f}, "
+            f"prev_error = {controller.prev_error:.3f}"
+        )
+        self.controller_label.setText(text)
+
+    # ---------- Управление симуляцией ----------
+
+    def _reset_plot_data(self):
+        """Очистить данные графика и сбросить линии."""
+        self.time_data.clear()
+        self.pv_data.clear()
+        self.sp_data.clear()
+        self.pv_curve.setData([], [])
+        self.sp_curve.setData([], [])
+
+    def on_start_sim_clicked(self):
+        settings = self._collect_settings()
+        self.current_settings = settings
+
+        state = self._create_initial_state(settings)
+        self.current_state = state
+
+        # Создание/обновление PIDController
+        if self.pid_controller is None:
+            self.pid_controller = PIDController(settings.kp, settings.ki, settings.kd)
+        else:
+            self.pid_controller.kp = settings.kp
+            self.pid_controller.ki = settings.ki
+            self.pid_controller.kd = settings.kd
+            self.pid_controller.reset()
+
+        # Сброс графика и добавление первой точки
+        self._reset_plot_data()
+        self.time_data.append(state.time)
+        self.pv_data.append(state.pv)
+        self.sp_data.append(settings.setpoint)
+
+        self.pv_curve.setData(self.time_data, self.pv_data)
+        self.sp_curve.setData(self.time_data, self.sp_data)
+
+        # Запуск таймера
+        self.timer.start(int(self.dt * 1000))  # dt в мс
+        self.is_simulation_running = True
+        state.is_running = True
+
+        self._update_settings_label(settings)
+        self._update_state_label(state)
+        self._update_controller_label(self.pid_controller)
+
+    def on_stop_sim_clicked(self):
+        self.timer.stop()
+        self.is_simulation_running = False
+        if self.current_state is not None:
+            self.current_state.is_running = False
+            self._update_state_label(self.current_state)
+        self.controller_label.setText("ПИД-составляющие: симуляция остановлена.")
+
+    def on_reset_button_clicked(self):
+        self.kp_input.setValue(1.0)
+        self.ki_input.setValue(0.0)
+        self.kd_input.setValue(0.0)
+        self.setpoint_input.setValue(100.0)
+        self.profile_name_input.clear()
+
+        self.timer.stop()
+        self.is_simulation_running = False
+
+        self.current_settings = None
+        self.current_state = None
+
+        if self.pid_controller is not None:
+            self.pid_controller.reset()
+
+        self._reset_plot_data()
+
+        self.result_label.setText("Введите параметры и нажмите 'Запустить симуляцию'.")
+        self.state_label.setText("Состояние симуляции: не запущена.")
+        self.controller_label.setText("ПИД-составляющие: ещё не считали.")
+
+    # ---------- Шаг таймера + обновление графика ----------
+
+    def on_timer_step(self):
+        if not self.is_simulation_running:
+            return
+        if self.current_settings is None or self.current_state is None:
+            return
+        if self.pid_controller is None:
+            return
+
+        settings = self.current_settings
+        state = self.current_state
+        controller = self.pid_controller
+
+        # Обновляем время
+        state.time += self.dt
+
+        # Обновляем ошибку
+        state.error = settings.setpoint - state.pv
+
+        # Вычисляем управляющее воздействие
+        state.control = controller.compute_control(state.error, self.dt)
+
+        # Простая модель процесса
+        change = 0.02 * state.error + 0.01 * state.control
+        state.pv += change
+        if state.pv < 0.0:
+            state.pv = 0.0
+        if state.pv > 200.0:
+            state.pv = 200.0
+
+        # Записываем данные для графика
+        self.time_data.append(state.time)
+        self.pv_data.append(state.pv)
+        self.sp_data.append(settings.setpoint)
+
+        # Чтобы график не разрастался бесконечно, можно ограничить длину
+        max_points = 600
+        if len(self.time_data) > max_points:
+            self.time_data = self.time_data[-max_points:]
+            self.pv_data = self.pv_data[-max_points:]
+            self.sp_data = self.sp_data[-max_points:]
+
+        # Обновляем линии на графике
+        self.pv_curve.setData(self.time_data, self.pv_data)
+        self.sp_curve.setData(self.time_data, self.sp_data)
+
+        # Обновляем подписи
+        self._update_state_label(state)
+        self._update_controller_label(controller)
+
+
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    window = MainWindow()
+    window.show()
+    sys.exit(app.exec())

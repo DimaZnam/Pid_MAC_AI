@@ -1,0 +1,392 @@
+Давай немного прервемся. Я хочу чтобы мы сделали с тобой программу и вынесли классы в
+разные файлы python. Я каждый раз переписываю все в ручную и немного устал от этого,
+если бы у нас была структура каждый класс в своей части и общий main где все бы з
+апускалось мне кажется что было бы проще. А так же я хочу получить некоторый комментарии
+от тебя об другой архитектуре\структуре приложения. (Напиши, какая ты модель AI)
+
+
+ТУТ я как раз учился и работал над созданием графического интерфейса
+
+import sys
+import os
+import json
+
+from dataclasses import dataclass
+
+from PySide6.QtCore import QTimer
+
+from PySide6.QtWidgets import (
+    QApplication,
+    QMainWindow,
+    QWidget,
+    QLabel,
+    QPushButton,
+    QLineEdit,
+    QDoubleSpinBox,
+    QVBoxLayout,
+    QHBoxLayout,
+    QFormLayout,
+    QFileDialog,
+    QMessageBox,
+)
+import pyqtgraph as pg  # библиотека для графиков[web:237][web:300]
+
+
+def set_object_names_recursive(layout, prefix=""):
+    """Автоматически присваивает objectName всем виджетам в layout"""
+    for i in range(layout.count()):
+        item = layout.itemAt(i)
+
+        # Если это виджет
+        widget = item.widget()
+        if widget and widget.objectName() == "":
+            widget.setObjectName(f"{prefix}widget_{i}")
+            widget.setToolTip(f"Виджет: {widget.objectName()}")
+
+        # Если это layout (рекурсия)
+        child_layout = item.layout()
+        if child_layout:
+            set_object_names_recursive(child_layout, prefix=f"{prefix}layout_{i}_")
+
+@dataclass
+class PIDSettings:
+    kp: float
+    ki: float
+    kd: float
+    setpoint: float
+    profile_name: str
+
+
+@dataclass
+class SimulationState:
+    time: float
+    pv: float
+    error: float
+    control: float
+    is_running: bool
+
+# -------------------------
+# ПИД-КОНТРОЛЛЕР
+# -------------------------
+
+class PIDController:
+    """
+    ПИД-регулятор.
+    Хранит внутреннее состояние и значения P/I/D последнего шага.
+    """
+
+    def __init__(self, kp: float, ki: float, kd: float):
+        self.kp = kp
+        self.ki = ki
+        self.kd = kd
+
+        self.integral = 0.0
+        self.prev_error = 0.0
+        self.first_run = True
+
+        self.last_p = 0.0
+        self.last_i = 0.0
+        self.last_d = 0.0
+
+    def reset(self):
+        self.integral = 0.0
+        self.prev_error = 0.0
+        self.first_run = True
+        self.last_p = 0.0
+        self.last_i = 0.0
+        self.last_d = 0.0
+
+    def compute_control(self, error: float, dt: float) -> float:
+        p = self.kp * error
+
+        self.integral += error * dt
+        i = self.ki * self.integral
+
+        if self.first_run:
+            d = 0.0
+            self.first_run = False
+        else:
+            derivative = (error - self.prev_error) / dt
+            d = self.kd * derivative
+
+        self.prev_error = error
+
+        control = p + i + d
+
+        self.last_p = p
+        self.last_i = i
+        self.last_d = d
+
+        return control
+
+
+# -------------------------
+# ГЛАВНОЕ ОКНО
+# -------------------------
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+
+        self.current_settings: PIDSettings | None = None
+        self.current_state: SimulationState | None = None
+        self.pid_controller: PIDController | None = None
+
+        self.timer = QTimer()
+        self.is_simulation_running = False
+
+        self.dt: float = 0.1
+
+        # Данные для графиков
+        self.time_data: list[float] = []
+        self.pv_data: list[float] = []
+        self.sp_data: list[float] = []
+
+        self.p_data: list[float] = []
+        self.i_data: list[float] = []
+        self.d_data: list[float] = []
+
+        # файл состояния после "Один шаг"
+        self.one_step_filename = "one_step_state.json"
+
+        self._setup_window()
+        self._create_widgets()
+        self._create_layouts()
+       # self._connect_signals()
+
+        #self.timer.timeout.connect(self.on_timer_step)
+
+# ---------- Окно ----------
+
+    def _setup_window(self):
+        self.setWindowTitle("PID Simulator - PV/SP + P/I/D, один шаг и файлы")
+        self.resize(1250, 700)
+
+# ---------- Виджеты ----------
+    def _create_widgets(self):
+        self.central_widget = QWidget()
+        self.setCentralWidget(self.central_widget)
+
+        self.kp_input = QDoubleSpinBox()
+        self.kp_input.setRange(-1000.0, 1000.0)
+        self.kp_input.setDecimals(3)
+        self.kp_input.setSingleStep(0.1)
+        self.kp_input.setValue(1.0)
+        #self.kp_input.setObjectName("kp_input")
+        #self.kp_input.setToolTip(f"Виджет: { self.kp_input.objectName()}")
+
+        self.ki_input = QDoubleSpinBox()
+        self.ki_input = QDoubleSpinBox()
+        self.ki_input.setRange(-1000.0, 1000.0)
+        self.ki_input.setDecimals(3)
+        self.ki_input.setSingleStep(0.1)
+        self.ki_input.setValue(1.0)
+
+        self.kd_input = QDoubleSpinBox()
+        self.kd_input.setRange(-1000.0, 1000.0)
+        self.kd_input.setDecimals(3)
+        self.kd_input.setSingleStep(0.1)
+        self.kd_input.setValue(1.0)
+
+        self.setpoint_input = QDoubleSpinBox()
+        self.setpoint_input.setRange(-10000.0, 10000.0)
+        self.setpoint_input.setDecimals(3)
+        self.setpoint_input.setSingleStep(1.0)
+        self.setpoint_input.setValue(100.0)
+
+        self.profile_name_input = QLineEdit()
+        self.profile_name_input.setPlaceholderText("Введите имя профиля")
+        self.profile_name_input.setClearButtonEnabled(True)
+
+        self.dt_input = QDoubleSpinBox()
+        self.dt_input.setRange(0.01, 5.0)
+        self.dt_input.setDecimals(3)
+        self.dt_input.setSingleStep(0.01)
+        self.dt_input.setValue(0.1)
+
+        self.start_sim_button = QPushButton("start_sim_button")
+        self.stop_sim_button = QPushButton("stop_sim_button")
+        self.step_button = QPushButton("step_button")
+        self.reset_button = QPushButton("reset_button")
+        self.save_profile_button = QPushButton("save_profile_button")
+        self.load_profile_button = QPushButton("load_profile_button")
+        # Текст
+        self.title_label = QLabel("Это: self.title_label")
+        self.result_label = QLabel("Это: self.result_label")
+        self.state_label = QLabel("Это: self.state_label")
+        self.controller_label = QLabel("Это: self.controller_label")
+
+        self.pid_terms_label = QLabel("P/I/D: ещё не считали.")
+
+        #Верхний график PV/SP
+        self.plot_widget = pg.PlotWidget()
+        self.plot_widget.setBackground("w")
+        self.plot_widget.setLabel("left", "PV / SP", units="percents")
+        self.plot_widget.setLabel("bottom", "Time", units="s")
+        self.plot_widget.addLegend()
+
+        self.pv_curve = self.plot_widget.plot([],[],pen = pg.mkPen(color=("blue"), width=2))
+        self.sp_curve = self.plot_widget.plot([],[],pen = pg.mkPen(color=("red"),style=pg.QtCore.Qt.DashLine, width=2))
+
+        # Три нижних графика.
+        self.p_plot_widget = pg.PlotWidget()
+        self.p_plot_widget.setBackground("w")
+        self.p_plot_widget.setLabel("left", "P", units="percents")
+        self.p_plot_widget.setLabel("bottom", "Time", units="s")
+        self.p_plot_widget.addLegend()
+        self.p_curve = self.p_plot_widget.plot([], [], pen=pg.mkPen(color=("blue"), width=2))
+
+        self.i_plot_widget = pg.PlotWidget()
+        self.i_plot_widget.setBackground("w")
+        self.i_plot_widget.setLabel("left", "I", units="percents")
+        self.i_plot_widget.setLabel("bottom", "Time", units="s")
+        self.i_plot_widget.addLegend()
+        self.i_curve = self.i_plot_widget.plot([], [], pen=pg.mkPen(color=("blue"), width=2))
+
+        self.d_plot_widget = pg.PlotWidget()
+        self.d_plot_widget.setBackground("w")
+        self.d_plot_widget.setLabel("left", "D", units="percents")
+        self.d_plot_widget.setLabel("bottom", "Time", units="s")
+        self.d_plot_widget.addLegend()
+        self.d_curve = self.d_plot_widget.plot([], [], pen=pg.mkPen(color=("blue"), width=2))
+
+        # ---------- Layout-ы ----------
+
+    def _create_layouts(self):
+        main_layout = QHBoxLayout() #Это главный лейаот
+        # Левая колонка: параметры, кнопки, текст
+        left_layout = QVBoxLayout()
+        left_layout.addWidget(self.title_label) #QLabel("Это: self.title_label")
+
+        form_layout = QFormLayout()
+        form_layout.addRow("Kp", self.kp_input)
+        form_layout.addRow("Ki", self.ki_input)
+        form_layout.addRow("Kd", self.kd_input)
+        form_layout.addRow("Setpoint", self.setpoint_input)
+        form_layout.addRow("Profile", self.profile_name_input)
+        form_layout.addRow("dt", self.dt_input)
+
+        left_layout.addLayout(form_layout)
+
+        sim_buttons_layout = QHBoxLayout()
+        sim_buttons_layout.addWidget(self.start_sim_button)
+        sim_buttons_layout.addWidget(self.stop_sim_button)
+
+        step_reset_layout = QHBoxLayout()
+        step_reset_layout.addWidget(self.step_button)
+        step_reset_layout.addWidget(self.reset_button)
+
+        file_buttons_layout = QHBoxLayout()
+        file_buttons_layout.addWidget(self.save_profile_button)
+        file_buttons_layout.addWidget(self.load_profile_button)
+
+        left_layout.addLayout(sim_buttons_layout)
+        left_layout.addLayout(step_reset_layout)
+        left_layout.addLayout(file_buttons_layout)
+
+        left_layout.addWidget(self.pid_terms_label)
+        left_layout.addWidget(self.controller_label)
+
+        # Правая колонка: два графика + статус
+        central_layout = QVBoxLayout()
+
+
+
+        top_layout = QVBoxLayout()
+        top_layout.addWidget(self.plot_widget)
+        central_layout.addLayout(top_layout)
+
+
+        bottom_layout = QHBoxLayout()
+
+        bottom_layout.addWidget(self.p_plot_widget)
+        bottom_layout.addWidget(self.i_plot_widget)
+        bottom_layout.addWidget(self.d_plot_widget)
+        central_layout.addLayout(bottom_layout, stretch=5)
+
+        #right_layout_bottom = QVBoxLayout()
+        #right_layout_bottom.addWidget(self.p_plot_widget)
+        #right_layout_bottom.addWidget(self.i_plot_widget)s
+        #right_layout_bottom.addWidget(self.d_plot_widget)
+
+        main_layout.addLayout(left_layout)
+        main_layout.addLayout(central_layout)
+        #main_layout.addLayout(right_layout_bottom, stretch=20)
+
+
+        # Добавляем отрисовку полей около
+        #self.central_widget.setStyleSheet("background-color: #b0b7c6; border: 3px solid #025669;") # Добавляем отрисовку полей около
+        #self.central_widget.setStyleSheet("background-color: #b0b7c6; border: 2px solid #025669; border-radius: 8px;")
+        #self.central_widget.setStyleSheet("background-color: #E5F0FF; border: 3px solid #0066CC; border-radius: 8px;")
+
+        self.central_widget.setLayout(main_layout)
+        set_object_names_recursive(main_layout)
+
+        # ---------- Закончили создавать ОКНО. ----------
+        #Ниже начинаем создавать действия !!!!!
+
+        # ---------- Сигналы ----------
+
+    def _connect_signals(self):
+        self.start_sim_button.clicked.connect(self.on_start_sim_clicked)
+        self.stop_sim_button.clicked.connect(self.on_stop_sim_clicked)
+        self.step_button.clicked.connect(self.on_step_clicked)
+        self.reset_button.clicked.connect(self.on_reset_button_clicked)
+
+        self.save_profile_button.clicked.connect(self.on_save_profile_clicked)
+        self.load_profile_button.clicked.connect(self.on_load_profile_clicked)
+
+
+        # ---------- Работа с данными ----------
+        def _collect_settings(self) -> PIDSettings:
+            kp = self.kp_input.value()
+            ki = self.ki_input.value()
+            kd = self.kd_input.value()
+            setpoint = self.setpoint_input.value()
+            profile_name = self.profile_name_input.text() or "Без имени"
+            return PIDSettings(kp=kp, ki=ki, kd=kd, setpoint=setpoint, profile_name=profile_name)
+        # ---------- \\\\Работа с данными ----------
+    def on_start_sim_clicked(self):
+        print("Start Simulation")
+
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    window = MainWindow()
+    window.show()
+    sys.exit(app.exec())
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
