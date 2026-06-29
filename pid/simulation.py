@@ -39,7 +39,7 @@ class SimulationEngine:
             return
         self._state = SimulationState(
             time=0.0,
-            pv=self._config.init_pv,
+            pv=self._settings.pv,
             error=self._settings.setpoint - self._config.init_pv,
             control=0.0,
             is_running=False,

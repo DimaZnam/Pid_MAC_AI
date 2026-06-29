@@ -138,6 +138,7 @@ class MainWindow(QMainWindow, MainWindowUI):
         controller.ki = new_settings.ki
         controller.kd = new_settings.kd
 
+
         # при необходимости можно сбросить интеграл:
         # controller.integral = 0.0
         # controller.prev_error = 0.0
